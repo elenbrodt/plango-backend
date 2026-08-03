@@ -1,7 +1,33 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { CreatePlanejamentoDto } from './dto/create-plango.dto';
+import {
+  CreatePlanejamentoDto,
+  CondicaoPagamento,
+  WishlistItemDto,
+} from './dto/create-plango.dto';
+
+const HORIZON_MESES = 12; // máximo de projeção
+const MAX_PARCELAS = 12; // parcelas sem juros consideradas
+
+interface CompraPlanejada {
+  item: string;
+  valorOriginal: number;
+  valorPago: number;
+  metodoRecomendado: string;
+  justificativa: string;
+}
+
+export interface MesCronograma {
+  mes: string;
+  sobraMensal: number;
+  saldoAcumuladoFinal: number;
+  compras: CompraPlanejada[];
+}
+
+interface ItemPendente extends WishlistItemDto {
+  id: string;
+}
 
 @Injectable()
 export class PlangoService {
@@ -14,114 +40,227 @@ export class PlangoService {
   }
 
   async processarPlanejamento(dto: CreatePlanejamentoDto) {
-    const {
-      renda,
-      gastos_fixos,
-      gastos_previstos,
-      parcelas_restantes = 3,
-      wishlist = [],
-    } = dto;
+    await this.persistirCenario(dto);
 
-    // 1. Persistir no Supabase
-    try {
-      const { data: cenario } = await this.supabase
-        .from('cenarios')
-        .insert([{ renda, gastos_fixos, gastos_previstos, parcelas_restantes }])
-        .select()
-        .single();
+    const { renda_mensal, gastos_fixos, faturas_cartao_previstas, wishlist } =
+      dto;
 
-      if (cenario && wishlist.length > 0) {
-        const itens = wishlist.map((item) => ({
-          cenario_id: cenario.id,
-          descricao: item.descricao,
-          valor: item.valor,
-          desconto_avista: item.desconto_avista || 0,
-          condicao_preferencial: item.condicao_preferencial || 'AVISTA',
-        }));
-        await this.supabase.from('wishlist_itens').insert(itens);
-      }
-    } catch (error) {
-      console.error('Erro na persistência do Supabase:', error);
-    }
+    const comprometimentosParcelas = new Array(HORIZON_MESES).fill(0);
 
-    // 2. Lógica de Projeção Financeira (Próximos 6 meses)
-    const meses: Array<{
-      mes: string;
-      sobraMensal: number;
-      saldoAcumuladoFinal: number;
-      compras: Array<{
-        item: string;
-        valorOriginal: number;
-        valorPago: number;
-        metodoRecomendado: string;
-        justificativa: string;
-      }>;
-    }> = [];
     let saldoAcumulado = 0;
-    const wishlistRestante = [...wishlist];
+    let wishlistPendente: ItemPendente[] = wishlist.map((item, index) => ({
+      ...item,
+      id: `${index}-${item.descricao}`,
+    }));
 
-    for (let m = 1; m <= 6; m++) {
-      const faturasCartaoAtual = m <= parcelas_restantes ? gastos_previstos : 0;
-      const sobraMensal = renda - gastos_fixos - faturasCartaoAtual;
+    const cronograma: MesCronograma[] = [];
+    let mesConclusao: number | null = null;
+
+    for (let mes = 1; mes <= HORIZON_MESES; mes++) {
+      const faturaCartao = faturas_cartao_previstas[mes - 1] ?? 0;
+      const sobraMensal =
+        renda_mensal -
+        gastos_fixos -
+        faturaCartao -
+        comprometimentosParcelas[mes - 1];
 
       saldoAcumulado += sobraMensal;
-      const comprasNoMes: Array<{
-        item: string;
-        valorOriginal: number;
-        valorPago: number;
-        metodoRecomendado: string;
-        justificativa: string;
-      }> = [];
 
-      for (let i = wishlistRestante.length - 1; i >= 0; i--) {
-        const item = wishlistRestante[i];
-        const valorAvista = item.valor - (item.desconto_avista || 0);
+      const comprasNoMes: CompraPlanejada[] = [];
 
-        if (saldoAcumulado >= valorAvista) {
-          saldoAcumulado -= valorAvista;
-          comprasNoMes.push({
-            item: item.descricao,
-            valorOriginal: item.valor,
-            valorPago: valorAvista,
-            metodoRecomendado: 'À Vista / Pix (com Desconto)',
-            justificativa: `Saldo acumulado suficiente no mês ${m} para pagamento à vista.`,
-          });
-          wishlistRestante.splice(i, 1);
-        } else if (item.valor / 4 <= sobraMensal && m === 1) {
-          const parcela = item.valor / 4;
-          saldoAcumulado -= parcela;
-          comprasNoMes.push({
-            item: item.descricao,
-            valorOriginal: item.valor,
-            valorPago: item.valor,
-            metodoRecomendado: `Parcelado sem Juros (4x de R$ ${parcela.toFixed(2)})`,
-            justificativa:
-              'O valor da parcela cabe perfeitamente no seu saldo livre mensal.',
-          });
-          wishlistRestante.splice(i, 1);
+      // Mantém a ordem de cadastro como prioridade (FIFO): o primeiro item
+      // adicionado na wishlist é o primeiro que o motor tenta viabilizar.
+      for (const item of [...wishlistPendente]) {
+        const resultado = this.tentarComprarItem({
+          item,
+          mesAtual: mes,
+          saldoAcumulado,
+          renda_mensal,
+          gastos_fixos,
+          faturas_cartao_previstas,
+          comprometimentosParcelas,
+        });
+
+        if (resultado) {
+          comprasNoMes.push(resultado.compra);
+          saldoAcumulado = resultado.saldoAcumulado;
+          wishlistPendente = wishlistPendente.filter((i) => i.id !== item.id);
         }
       }
 
-      meses.push({
-        mes: `Mês ${m}`,
+      cronograma.push({
+        mes: `Mês ${mes}`,
         sobraMensal,
-        saldoAcumuladoFinal: Math.max(0, saldoAcumulado),
+        saldoAcumuladoFinal: saldoAcumulado,
         compras: comprasNoMes,
       });
+
+      if (wishlistPendente.length === 0) {
+        mesConclusao = mes;
+        break;
+      }
     }
 
     const totalWishlist = wishlist.reduce((acc, curr) => acc + curr.valor, 0);
 
     return {
       diagnostico: {
-        sobraMensalInicial: renda - gastos_fixos - gastos_previstos,
+        sobraMensalInicial:
+          renda_mensal - gastos_fixos - (faturas_cartao_previstas[0] ?? 0),
         totalWishlist,
         mesesParaConclusao:
-          wishlistRestante.length === 0
-            ? 'Concluído em 6 meses'
-            : 'Mais de 6 meses',
+          mesConclusao !== null
+            ? `Concluído em ${mesConclusao} ${mesConclusao === 1 ? 'mês' : 'meses'}`
+            : `Não foi possível concluir a lista em ${HORIZON_MESES} meses com a renda informada`,
+        itensNaoPlanejados: wishlistPendente.map((i) => i.descricao),
       },
-      cronograma: meses,
+      cronograma,
     };
+  }
+
+  private tentarComprarItem(params: {
+    item: ItemPendente;
+    mesAtual: number;
+    saldoAcumulado: number;
+    renda_mensal: number;
+    gastos_fixos: number;
+    faturas_cartao_previstas: number[];
+    comprometimentosParcelas: number[];
+  }): { compra: CompraPlanejada; saldoAcumulado: number } | null {
+    const { item, saldoAcumulado } = params;
+
+    if (item.condicao_pagamento === CondicaoPagamento.AVISTA) {
+      return this.tentarAVista(item, saldoAcumulado);
+    }
+
+    return this.tentarParcelado(item, params.mesAtual, params);
+  }
+
+  private tentarAVista(
+    item: ItemPendente,
+    saldoAcumulado: number,
+  ): { compra: CompraPlanejada; saldoAcumulado: number } | null {
+    const desconto = item.desconto_avista_percentual ?? 0;
+    const valorAvista = item.valor * (1 - desconto / 100);
+
+    if (saldoAcumulado < valorAvista) return null;
+
+    return {
+      saldoAcumulado: saldoAcumulado - valorAvista,
+      compra: {
+        item: item.descricao,
+        valorOriginal: item.valor,
+        valorPago: valorAvista,
+        metodoRecomendado:
+          desconto > 0 ? `À vista com ${desconto}% de desconto` : 'À vista',
+        justificativa:
+          'Saldo acumulado suficiente para pagamento à vista sem comprometer o orçamento.',
+      },
+    };
+  }
+
+  private tentarParcelado(
+    item: ItemPendente,
+    mesAtual: number,
+    params: {
+      saldoAcumulado: number;
+      renda_mensal: number;
+      gastos_fixos: number;
+      faturas_cartao_previstas: number[];
+      comprometimentosParcelas: number[];
+    },
+  ): { compra: CompraPlanejada; saldoAcumulado: number } | null {
+    const {
+      renda_mensal,
+      gastos_fixos,
+      faturas_cartao_previstas,
+      comprometimentosParcelas,
+    } = params;
+
+    for (let n = 1; n <= MAX_PARCELAS; n++) {
+      const parcela = item.valor / n;
+      const mesesEnvolvidos: number[] = [];
+      let cabe = true;
+
+      for (let k = 0; k < n; k++) {
+        const mesFuturo = mesAtual + k;
+
+        if (mesFuturo > HORIZON_MESES) {
+          cabe = false;
+          break;
+        }
+
+        const faturaFutura = faturas_cartao_previstas[mesFuturo - 1] ?? 0;
+        const sobraFutura =
+          renda_mensal -
+          gastos_fixos -
+          faturaFutura -
+          comprometimentosParcelas[mesFuturo - 1];
+
+        if (sobraFutura < parcela) {
+          cabe = false;
+          break;
+        }
+
+        mesesEnvolvidos.push(mesFuturo);
+      }
+
+      if (!cabe) continue;
+
+      // Compromete a parcela em todos os meses envolvidos
+      for (const mesFuturo of mesesEnvolvidos) {
+        comprometimentosParcelas[mesFuturo - 1] += parcela;
+      }
+
+      return {
+        // desconta só a parcela deste mês do saldo acumulado corrente; as
+        // parcelas futuras já foram "reservadas" em comprometimentosParcelas
+        saldoAcumulado: params.saldoAcumulado - parcela,
+        compra: {
+          item: item.descricao,
+          valorOriginal: item.valor,
+          valorPago: item.valor,
+          metodoRecomendado:
+            n === 1
+              ? 'Pagamento único no mês corrente'
+              : `Parcelado sem juros em ${n}x de R$ ${parcela.toFixed(2)}`,
+          justificativa:
+            n === 1
+              ? 'O valor total coube no saldo livre do mês sem necessidade de parcelamento.'
+              : `A parcela de R$ ${parcela.toFixed(2)} cabe no saldo livre de todos os ${n} meses envolvidos, sem comprometer o orçamento.`,
+        },
+      };
+    }
+
+    return null; // não coube em nenhuma configuração de parcelas dentro do horizonte
+  }
+
+  private async persistirCenario(dto: CreatePlanejamentoDto) {
+    try {
+      const { data: cenario } = await this.supabase
+        .from('cenarios')
+        .insert([
+          {
+            renda_mensal: dto.renda_mensal,
+            gastos_fixos: dto.gastos_fixos,
+            faturas_cartao_previstas: dto.faturas_cartao_previstas,
+          },
+        ])
+        .select()
+        .single();
+
+      if (cenario && dto.wishlist.length > 0) {
+        const itens = dto.wishlist.map((item) => ({
+          cenario_id: cenario.id,
+          descricao: item.descricao,
+          valor: item.valor,
+          desconto_avista_percentual: item.desconto_avista_percentual || 0,
+          condicao_pagamento: item.condicao_pagamento,
+        }));
+        await this.supabase.from('wishlist_itens').insert(itens);
+      }
+    } catch (error) {
+      console.error('Erro na persistência do Supabase:', error);
+    }
   }
 }
