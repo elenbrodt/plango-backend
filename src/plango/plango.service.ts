@@ -7,8 +7,8 @@ import {
   WishlistItemDto,
 } from './dto/create-plango.dto';
 
-const HORIZON_MESES = 12; // máximo de projeção
-const MAX_PARCELAS = 12; // parcelas sem juros consideradas
+const HORIZON_MESES = 12;
+const MAX_PARCELAS = 12;
 
 interface CompraPlanejada {
   item: string;
@@ -39,15 +39,29 @@ export class PlangoService {
     this.supabase = createClient(url, key);
   }
 
-  async processarPlanejamento(dto: CreatePlanejamentoDto) {
-    await this.persistirCenario(dto);
+  async processarPlanejamento(dto: CreatePlanejamentoDto, userId: string) {
+    const resultado = this.calcularCronograma(dto);
 
+    const cenarioId = await this.persistirCenario(dto, userId);
+
+    if (cenarioId) {
+      await this.persistirWishlist(dto.wishlist, cenarioId);
+      await this.persistirResultado(resultado, cenarioId);
+    }
+
+    return {
+      cenarioId,
+      ...resultado,
+    };
+  }
+
+  private calcularCronograma(dto: CreatePlanejamentoDto) {
     const { renda_mensal, gastos_fixos, faturas_cartao_previstas, wishlist } =
       dto;
 
     const comprometimentosParcelas = new Array(HORIZON_MESES).fill(0);
-
     let saldoAcumulado = 0;
+
     let wishlistPendente: ItemPendente[] = wishlist.map((item, index) => ({
       ...item,
       id: `${index}-${item.descricao}`,
@@ -68,10 +82,8 @@ export class PlangoService {
 
       const comprasNoMes: CompraPlanejada[] = [];
 
-      // Mantém a ordem de cadastro como prioridade (FIFO): o primeiro item
-      // adicionado na wishlist é o primeiro que o motor tenta viabilizar.
       for (const item of [...wishlistPendente]) {
-        const resultado = this.tentarComprarItem({
+        const resultadoItem = this.tentarComprarItem({
           item,
           mesAtual: mes,
           saldoAcumulado,
@@ -81,9 +93,9 @@ export class PlangoService {
           comprometimentosParcelas,
         });
 
-        if (resultado) {
-          comprasNoMes.push(resultado.compra);
-          saldoAcumulado = resultado.saldoAcumulado;
+        if (resultadoItem) {
+          comprasNoMes.push(resultadoItem.compra);
+          saldoAcumulado = resultadoItem.saldoAcumulado;
           wishlistPendente = wishlistPendente.filter((i) => i.id !== item.id);
         }
       }
@@ -207,14 +219,11 @@ export class PlangoService {
 
       if (!cabe) continue;
 
-      // Compromete a parcela em todos os meses envolvidos
       for (const mesFuturo of mesesEnvolvidos) {
         comprometimentosParcelas[mesFuturo - 1] += parcela;
       }
 
       return {
-        // desconta só a parcela deste mês do saldo acumulado corrente; as
-        // parcelas futuras já foram "reservadas" em comprometimentosParcelas
         saldoAcumulado: params.saldoAcumulado - parcela,
         compra: {
           item: item.descricao,
@@ -232,35 +241,77 @@ export class PlangoService {
       };
     }
 
-    return null; // não coube em nenhuma configuração de parcelas dentro do horizonte
+    return null;
   }
 
-  private async persistirCenario(dto: CreatePlanejamentoDto) {
+  private async persistirCenario(
+    dto: CreatePlanejamentoDto,
+    userId: string,
+  ): Promise<string | null> {
     try {
-      const { data: cenario } = await this.supabase
+      const { data, error } = await this.supabase
         .from('cenarios')
         .insert([
           {
+            user_id: userId,
             renda_mensal: dto.renda_mensal,
             gastos_fixos: dto.gastos_fixos,
             faturas_cartao_previstas: dto.faturas_cartao_previstas,
           },
         ])
-        .select()
+        .select('id')
         .single();
 
-      if (cenario && dto.wishlist.length > 0) {
-        const itens = dto.wishlist.map((item) => ({
-          cenario_id: cenario.id,
-          descricao: item.descricao,
-          valor: item.valor,
-          desconto_avista_percentual: item.desconto_avista_percentual || 0,
-          condicao_pagamento: item.condicao_pagamento,
-        }));
-        await this.supabase.from('wishlist_itens').insert(itens);
-      }
+      if (error) throw error;
+      return data.id;
     } catch (error) {
-      console.error('Erro na persistência do Supabase:', error);
+      console.error('Erro ao persistir cenário:', error);
+      return null;
+    }
+  }
+
+  private async persistirWishlist(
+    wishlist: WishlistItemDto[],
+    cenarioId: string,
+  ) {
+    if (wishlist.length === 0) return;
+
+    try {
+      const itens = wishlist.map((item) => ({
+        cenario_id: cenarioId,
+        descricao: item.descricao,
+        valor: item.valor,
+        desconto_avista_percentual: item.desconto_avista_percentual || 0,
+        condicao_pagamento: item.condicao_pagamento,
+      }));
+
+      const { error } = await this.supabase
+        .from('wishlist_itens')
+        .insert(itens);
+      if (error) throw error;
+    } catch (error) {
+      console.error('Erro ao persistir wishlist:', error);
+    }
+  }
+
+  private async persistirResultado(
+    resultado: ReturnType<PlangoService['calcularCronograma']>,
+    cenarioId: string,
+  ) {
+    try {
+      const { error } = await this.supabase.from('resultados').insert([
+        {
+          cenario_id: cenarioId,
+          sobra_mensal_inicial: resultado.diagnostico.sobraMensalInicial,
+          total_wishlist: resultado.diagnostico.totalWishlist,
+          meses_para_conclusao: resultado.diagnostico.mesesParaConclusao,
+          itens_nao_planejados: resultado.diagnostico.itensNaoPlanejados,
+          cronograma: resultado.cronograma,
+        },
+      ]);
+      if (error) throw error;
+    } catch (error) {
+      console.error('Erro ao persistir resultado:', error);
     }
   }
 }
