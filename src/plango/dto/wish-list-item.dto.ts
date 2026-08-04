@@ -1,11 +1,21 @@
 import { z } from 'zod';
-import { createZodDto } from 'nestjs-zod';
+
+export enum CondicaoPagamento {
+  AVISTA = 'AVISTA',
+  PARCELADO = 'PARCELADO',
+}
 
 export const WishlistItemSchema = z.object({
-  descricao: z.string().max(255),
-  valor: z.number().nonnegative(),
-  desconto_avista: z.number().nonnegative().optional(),
-  condicao_preferencial: z.string().max(255).optional(),
+  descricao: z.string(),
+
+  valor: z.number().min(0, 'O valor deve ser maior ou igual a 0'),
+
+  desconto_avista_percentual: z
+    .number()
+    .min(0, 'O desconto deve ser maior ou igual a 0')
+    .optional(),
+
+  condicao_pagamento: z.enum(CondicaoPagamento),
 });
 
-export class WishlistItemDto extends createZodDto(WishlistItemSchema) {}
+export type WishlistItemDto = z.infer<typeof WishlistItemSchema>;
