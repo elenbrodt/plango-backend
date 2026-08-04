@@ -15,7 +15,7 @@ export const WishlistItemSchema = z.object({
     .min(0, 'O desconto deve ser maior ou igual a 0')
     .optional(),
 
-  condicao_pagamento: CondicaoPagamento,
+  condicao_pagamento: z.enum(CondicaoPagamento),
 });
 
 export type WishlistItemDto = z.infer<typeof WishlistItemSchema>;
