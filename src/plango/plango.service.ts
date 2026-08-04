@@ -1,11 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import {
-  CreatePlanejamentoDto,
-  CondicaoPagamento,
-  WishlistItemDto,
-} from './dto/create-plango.dto';
+import { CreatePlanejamentoDto } from './dto/create-plango.dto';
+import { CondicaoPagamento, WishlistItemDto } from './dto/wish-list-item.dto';
 
 const HORIZON_MESES = 12;
 const MAX_PARCELAS = 12;
