@@ -1,4 +1,33 @@
-# 🚀 Plango Backend
+<p align="center">
+  <a href="https://plango-app.up.railway.app/" target="blank">
+  <img src="https://github.com/elenbrodt/plango/blob/master/src/assets/logo.png" width="200" alt="Plango Logo" /></a>
+</p> 
+
+## Backend
+
+> **Plataforma de Planejamento Financeiro para Wishlists e Compras Inteligentes**
+
+O **Plango** é uma aplicação web desenvolvida para auxiliar usuários a planejarem a realização de seus desejos de compra (*Wishlist*) com responsabilidade financeira. A partir da análise de renda, gastos fixos e faturas futuras, a plataforma projeta o fluxo de caixa mensal e sugere o melhor momento e método de pagamento (à vista com desconto ou parcelado sem juros).
+
+---
+
+## 🚀 Funcionalidades Principais
+
+- **Autenticação de Usuários:** Cadastro, login e gestão de sessão integrada ao Supabase.
+- **Formulário de Cenário Financeiro:**
+  - Entrada de renda mensal e custos fixos.
+  - Projeção de faturas recorrentes de cartão de crédito.
+  - Cadastro interativo de itens da *Wishlist* (descrição, valor, parcelamento ou desconto à vista).
+- **Dashboard Interativo & Diagnóstico:**
+  - Exibição da sobra mensal inicial, valor total da Lista de Desejos e tempo estimado para conclusão da lista.
+  - Exibição da distribuição de saldo e itens da Lista.
+  - Gráficos visuais (Recharts) demonstrando o fluxo de caixa acumulado mês a mês.
+- **Cronograma de Compras (Timeline):**
+  - Recomendações detalhadas com justificativas financeiras (ex: *"Comprar no Mês 1 à vista com 10% de desconto"* ou *"Parcelar em 3x de R$ 100,00"*).
+  - Detalhamento de cada mês do cronograma sugerido.
+  - Alerta para itens não planejáveis dentro do orçamento limite.
+
+---
 
 Backend da plataforma **Plango**, desenvolvido com **NestJS** e **TypeScript**, responsável pelo processamento das regras de negócio, gerenciamento de dados e comunicação com o Supabase.
 O Plango Backend fornece toda a infraestrutura necessária para a aplicação, incluindo:
@@ -35,8 +64,8 @@ Essa organização facilita:
 
 ### Framework
 
-* NestJS 11
-* TypeScript 5
+* NestJS v11
+* TypeScript v5
 
 ### Validação
 
@@ -111,17 +140,7 @@ Instale as dependências
 npm install
 ```
 
----
-
-# 🔐 Variáveis de ambiente
-
-Crie um arquivo:
-
-```text
-.env
-```
-
-Exemplo:
+Configure as Variáveis de Ambiente. Crie um arquivo .env na raiz do projeto seguindo o exemplo:
 
 ```env
 PORT=3000
@@ -212,3 +231,5 @@ npm run test:cov
 Projeto de uso privado.
 
 Todos os direitos reservados.
+
+Este projeto foi desenvolvido por Élen como Trabalho de Conclusão de Curso (TCC) para a Pós-Graduação em Desenvolvimento Web Full Stack.
